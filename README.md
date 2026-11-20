@@ -1,6 +1,7 @@
 # AI Invoice Processing
 
-> Work in progress. The database rules, the extraction pipeline and the review page are done; evaluations come next.
+> Work in progress. The database rules, the extraction pipeline, the review page and the evaluations are done; a
+> Supabase deployment comes next.
 
 Supplier invoices arrive as PDFs or photos. A model reads them, **the database checks the numbers**, and only what
 does not add up goes to a person, who fixes it in seconds on a review page.
@@ -50,6 +51,29 @@ Pages read the database on the server, as `invoice_app`; saving, approving and r
 functions as the pipeline, which record who did what. The reviewer signs in with a hashed password and a signed,
 `httpOnly` session cookie.
 
+## Evaluations
+
+How well does the model read, and does anything wrong get approved without a person? `evals/run_evals.py` sends
+the 30 demo invoices to Gemini exactly as the pipeline does (prompt and schema read from the n8n workflow), runs
+the real database checks in a transaction that is rolled back, and compares every field with what is printed.
+
+The comparison is exact, because this is money: text character by character, amounts to the cent with no rounding,
+and a value the model "guessed" where the invoice is unreadable counts as wrong even if it happens to be right.
+
+| Metric | Result |
+|---|---|
+| **Invoices approved automatically that were read 100% right** | **24/24** |
+| Invoices read 100% right (every field and every line) | 30/30 |
+| Fields read right | 836/836 |
+| Traps caught by the validation (wrong total, line math, old date, stained date, unknown supplier, duplicate) | 6/6 |
+| The stained date | returned as null, not guessed |
+
+Full report: [`evals/report.md`](evals/report.md). These are synthetic invoices (PDFs, simulated phone photos and
+scans): the numbers show the pipeline and the checks work end to end, not a promise on every real invoice.
+
+The first run found 9 "errors" that were really a contradiction in the prompt ("never invent a value" but "write
+0 when there is no shipping line"). The contract became *what is not printed is null*, and the score is now 100%.
+
 ## Demo data
 
 30 invoices from the suppliers of a fictional dental clinic, each supplier with its own layout: PDFs, phone
@@ -72,6 +96,8 @@ docker compose up -d
 python scripts/upload-invoice.py demo/build/invoices/*     # after building the demo invoices
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < database/tests/invoice_tests.sql
 (cd web && npm ci && npm test)       # review page tests (Vitest)
+python -m unittest discover -s evals/tests -t .   # evaluation scoring tests
+python evals/run_evals.py            # evaluations: needs GEMINI_API_KEY and the demo invoices
 ```
 
 Then open http://localhost:3010 and sign in as the reviewer.

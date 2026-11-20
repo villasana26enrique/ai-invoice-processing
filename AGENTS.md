@@ -70,13 +70,14 @@ who corrects, approves or rejects it. Every correction is recorded. Schema `invo
 - `Ingest: Sync Google Drive` (every 5 minutes) processes the files of `DRIVE_FOLDER_ID` it has never received.
   A Drive file is processed once, even if edited later; the same bytes from both entries are one document.
 - The prompt asks for **what is printed, never corrected or inferred**: the database does the math. A value the
-  model cannot read must be null (a person fixes a null in seconds; a guess may get paid). Keep that rule when
-  editing the prompt, and run the evaluations after.
+  model cannot read must be null (a person fixes a null in seconds; a guess may get paid). **What is not printed
+  is null too** (no shipping line → `shipping: null`; the database stores it as 0). Keep these rules when editing
+  the prompt, and run the evaluations after.
 - Primary model `gemini-3.1-flash-lite`, fallback `gemini-flash-lite-latest` on error. Every attempt that reaches
   the database is in `extraction_runs` with its raw answer.
-- Workflows are generated, imported and exported like the other repos: `./scripts/reload-workflows.sh` after
-  editing the JSON, `./scripts/export-workflows.sh` after editing in n8n. Workflow ids are fixed (the upload API
-  and the sync call the sub-workflow by id).
+- The JSON files in `n8n/workflows/` are the source of the workflows: `./scripts/reload-workflows.sh` after
+  editing them, `./scripts/export-workflows.sh` after editing in n8n. Workflow ids are fixed (the upload API and
+  the sync call the sub-workflow by id).
 - `DRIVE_FOLDER_ID` is filled in at import (`prepare-import.js`) and put back as `__DRIVE_FOLDER_ID__` on export.
 - n8n can only touch files under `/data/invoices` (`N8N_RESTRICT_FILE_ACCESS_TO`).
 
@@ -110,8 +111,28 @@ who corrects, approves or rejects it. Every correction is recorded. Schema `invo
   generator. Riverbend Promotional Goods stays out on purpose (unknown supplier trap).
 - Traps: `wrong_total`, `line_math`, `old_date`, `illegible_date`, `unknown_supplier`, `duplicate` (invoice 01
   photographed: different bytes, same number). A new trap needs its expected issues in `EXPECTED_ISSUES`.
+- The ground truth says **exactly what is printed**: the totals come from `totals_rows()`, the same rows the PDF
+  draws, so a shipping line that is not printed is `null`. Tests in `demo/tests/` (run in the tools image).
 - After changing the generator or the rules, run the ground truth through the database as a perfect extraction:
   every invoice must get its `expected_status` and `expected_issues`.
+
+## Evaluations (`evals/`)
+
+- `evals/run_evals.py` reads every demo invoice with Gemini **as the pipeline does**: the prompt, the
+  responseSchema and the models are read from `n8n/workflows/extract-process-invoice.json`, never copied. It
+  measures the workflow **file**: after editing the prompt in n8n, export the workflows before running it.
+- Then it runs the real database functions as `invoice_app`, in one transaction that is rolled back (existing
+  documents are set aside inside it, so an earlier run is not a duplicate). It checks the database has the same
+  number of documents before and after.
+- Scoring (`evals/scoring.py`) is **exact**, because this is money: text character by character, dates as written,
+  amounts and quantities by exact value (750.16 == "750.160", 750.164 != 750.16, no rounding). A field the
+  ground truth marks `unreadable` is right only when null; a value, even the true one, is "guessed".
+- The key metric: of the invoices approved automatically, how many were read 100% right. An auto-approved invoice
+  that is not is listed by name: it could be paid wrong.
+- 429 and 503 are retried (quota and overload say nothing about the model); the report shows the model versions
+  that really answered (an alias may answer with a newer version).
+- Writes `evals/report.md` and `evals/results.json` (committed). Tests: `python -m unittest discover -s evals/tests -t .`
+- The demo set is synthetic: a high score here is not a promise on real invoices. Add real photos when possible.
 
 ## Secrets
 
@@ -135,5 +156,8 @@ who corrects, approves or rejects it. Every correction is recorded. Schema `invo
 | Send invoices to the upload API | `python scripts/upload-invoice.py demo/build/invoices/*` |
 | Sync Drive now | `docker compose exec -T -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=sY6nC2gD8rV4eQwT` |
 | Review page tests | `cd web && npm test` |
+| Run the evaluations | `python evals/run_evals.py [--only 01,23] [--repeat 3]` |
+| Evaluation tests | `python -m unittest discover -s evals/tests -t .` |
+| Demo generator tests | `docker run --rm -v "$PWD/demo:/demo" -w /demo invoice-demo-tools python -m unittest discover -s tests` |
 | Rebuild the review page | `docker compose up -d --build web` |
 | Database shell (owner) | `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'` |

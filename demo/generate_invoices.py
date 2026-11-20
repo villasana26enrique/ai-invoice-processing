@@ -451,16 +451,23 @@ def draw_lines(pdf, invoice, y) -> float:
     return y + 12
 
 
-def draw_totals(pdf, invoice, y):
-    s = pdf.style_
-    if y > pdf.h - 190:
-        pdf.add_page()
-        y = 60
+def totals_rows(invoice) -> list[tuple[str, Decimal]]:
+    """The totals printed under the lines. The ground truth reads them too: it says what is printed, no more."""
+    s = invoice["supplier"]["style"]
     rows = [("Subtotal", invoice["subtotal"]),
             (f"Sales Tax ({TAX_RATE * 100:.2f}%)" if invoice["supplier"]["taxed"] else "Sales Tax", invoice["tax"])]
     if invoice["shipping"] or s["columns"] == "item_code":
         rows.append(("Shipping & Handling", invoice["shipping"]))
     rows.append(("TOTAL DUE" if s["header"] != "center" else "AMOUNT DUE", invoice["total"]))
+    return rows
+
+
+def draw_totals(pdf, invoice, y):
+    s = pdf.style_
+    if y > pdf.h - 190:
+        pdf.add_page()
+        y = 60
+    rows = totals_rows(invoice)
     x = 48 if s.get("totals_left") else pdf.w - 48 - 230
     for i, (label, value) in enumerate(rows):
         last = i == len(rows) - 1
@@ -593,7 +600,8 @@ def ground_truth(invoice, file_name, mime_type) -> dict:
             "currency": "USD",
             "subtotal": number(invoice["subtotal"]),
             "tax": number(invoice["tax"]),
-            "shipping": number(invoice["shipping"]),
+            # No shipping line printed: null, like any other value that is not on the invoice
+            "shipping": number(dict(totals_rows(invoice)).get("Shipping & Handling")),
             "total": number(invoice["total"]),
             "lines": [{"line_number": i, "description": line["description"], "quantity": number(line["quantity"]),
                        "unit_price": number(line["unit_price"]), "amount": number(line["amount"])}
